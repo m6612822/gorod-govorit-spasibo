@@ -8,6 +8,9 @@ declare namespace Cloudflare {
     GIGACHAT_VISION_MODEL?: string;
     OPENAI_API_KEY?: string;
     OPENAI_MODEL?: string;
+    ZAI_API_KEY?: string;
+    ZAI_TEXT_MODEL?: string;
+    ZAI_VISION_MODEL?: string;
     AI_TEXT_PROVIDER?: string;
     AI_VISION_PROVIDER?: string;
   }

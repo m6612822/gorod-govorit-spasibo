@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { Finding, Step, Task } from "./platform";
 
-type Provider = "GigaChat" | "OpenAI";
+type Provider = "GigaChat" | "OpenAI" | "GLM";
 type Visual = { label: string; file: Blob };
 type ModelReply = { decision: Finding; explanation: string; templateTitle?: string; steps?: Step[] };
 const giga = "https://api.giga.chat/v1";
@@ -10,7 +10,10 @@ function configured(vision: boolean): Provider | null {
   const preferred = vision ? env.AI_VISION_PROVIDER : env.AI_TEXT_PROVIDER;
   if (preferred === "openai") return env.OPENAI_API_KEY ? "OpenAI" : null;
   if (preferred === "gigachat") return env.GIGACHAT_AUTH_KEY ? "GigaChat" : null;
-  return env.GIGACHAT_AUTH_KEY ? "GigaChat" : env.OPENAI_API_KEY ? "OpenAI" : null;
+  if (preferred === "glm") return env.ZAI_API_KEY ? "GLM" : null;
+  if (env.GIGACHAT_AUTH_KEY) return "GigaChat";
+  if (env.OPENAI_API_KEY) return "OpenAI";
+  return env.ZAI_API_KEY ? "GLM" : null;
 }
 
 export function providers() {
@@ -102,8 +105,32 @@ async function gigachat(prompt: string, visuals: Visual[]) {
   }
 }
 
+async function glm(prompt: string, visuals: Visual[]) {
+  const images = await Promise.all(visuals.map(async ({ file, label }) => [
+    { type: "text", text: label },
+    { type: "image_url", image_url: { url: await inlineImage(file) } },
+  ]));
+  const hasImages = images.length > 0;
+  const model = hasImages ? env.ZAI_VISION_MODEL || "glm-4.6v-flash" : env.ZAI_TEXT_MODEL || "glm-4.7-flash";
+  const reply = await responseJson(await fetch("https://api.z.ai/api/paas/v4/chat/completions", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + env.ZAI_API_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "user", content: hasImages ? [{ type: "text", text: prompt }, ...images.flat()] : prompt }],
+      ...(model === "glm-4.7-flash" ? { thinking: { type: "disabled" } } : {}),
+      max_tokens: 1024,
+      temperature: 0.1,
+    }),
+    signal: AbortSignal.timeout(17000),
+  })) as { choices?: { message?: { content?: string } }[] };
+  return reply.choices?.[0]?.message?.content;
+}
+
+const adapters = { GigaChat: gigachat, OpenAI: openai, GLM: glm };
+
 async function ask(provider: Provider, prompt: string, visuals: Visual[] = []): Promise<ModelReply> {
-  const output = await (provider === "OpenAI" ? openai(prompt, visuals) : gigachat(prompt, visuals));
+  const output = await adapters[provider](prompt, visuals);
   const json = output?.match(/\{[\s\S]*\}/)?.[0];
   if (!json) throw new Error("Нет структурированного ответа.");
   const result = JSON.parse(json) as Partial<ModelReply>;
